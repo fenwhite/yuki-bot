@@ -1,0 +1,59 @@
+# 纯聊天 overlay：关闭所有工具。
+# 用法：dsh --profile headless --patch <本文件> "<task>"
+# 注意：保留 pwsh-sandbox / bash-sandbox 服务，只关闭 tool-*，避免 permission 插件挂起。
+#
+# ⚠️ 增删任何工具后必须备份并清空 data/sessions.json 再重启：
+# DSH 会话历史里，中途出现的工具会被记成「新增工具」，其 API 声明强制 defer_loading=true；
+# 旧会话基准是零工具时全部工具都延迟 → API 400 "at least one tool must have
+# defer_loading=false. All tools cannot be deferred."。全新会话以当前工具集为基准，不受影响。
+# （2026-10-24 踩坑：放开 tool-web 后旧会话全部报此错，重置后恢复。）
+- id: tool-pwsh
+  disabled: true
+- id: tool-bash
+  disabled: true
+- id: tool-fs
+  disabled: false
+- id: tool-fs-search
+  disabled: false
+- id: tool-jobs
+  disabled: true
+- id: tool-web
+  disabled: true
+- id: tool-skill
+  disabled: true
+- id: tool-todo
+  disabled: true
+- id: tool-goal
+  disabled: true
+- id: tool-subagent
+  disabled: true
+- id: tool-subagent-fork
+  disabled: true
+- id: tool-subagent-control
+  disabled: true
+- id: tool-subagent-list-agents
+  disabled: true
+- id: tool-workflow
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: plan-mode
+  disabled: true
+
+- id: tools
+  config:
+    mode: ptc
+
+- id: tool-fs
+  name: '@deepseek-ai/dsh-tool-fs'
+  config:
+    readImage: false  # 禁用 read_image
+    # read, write, edit 等其他工具不受影响
+- insert:
+    - id: ptc-tool-search
+      name: 'github:hrygo/dsh-ptc-tool-search#v0.1.1' # 或使用完整的 commit SHA
+      config:
+        enabled: true
+        maxResults: 3
+        maxQueryChars: 256
+        maxDescriptionChars: 160

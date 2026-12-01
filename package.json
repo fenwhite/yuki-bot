@@ -1,0 +1,21 @@
+{
+  "name": "dsh-qq-bot",
+  "version": "1.0.0",
+  "type": "module",
+  "private": true,
+  "description": "QQ group virtual user bot backed by DSH headless (v1.1, P0 verified)",
+  "scripts": {
+    "start": "node src/index.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.11.1",
+    "croner": "^10.0.1",
+    "ws": "^8.22.0"
+  },
+  "allowScripts": {
+    "better-sqlite3@12.11.1": true
+  }
+}

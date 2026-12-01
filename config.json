@@ -1,0 +1,372 @@
+{
+  "wsPort": 6800,
+  "wsPath": "/onebot",
+  "dshExe": "D:\\deepseek-harness\\DeepSeek Harness.exe",
+  "dshScript": "D:\\deepseek-harness\\resources\\app.asar\\dsh\\node_modules\\@deepseek-ai\\dsh-desktop-host\\lib\\cli.js",
+  "dshCwd": "D:\\workspace\\dsh\\qq-bot\\workspace",
+  "patchPath": "D:\\workspace\\dsh\\qq-bot\\no-tools.patch.yml",
+  "allowedGroups": [1131655239],
+  "blockedUsers": [],
+  "timeoutMs": 120000,
+  "maxConcurrency": 2,
+  "maxReplyChars": 1500,
+  "maxReplySegments": 3,
+  "segmentDelayMinMs": 600,
+  "segmentDelayMaxMs": 1200,
+  "seenSize": 200,
+  "storage": {
+    "_help": [
+      "持久层（storage-plan v0.4）：仅 sqlite（better-sqlite3，data/bot.sqlite），file 驱动已移除、不再回退",
+      "初始化：node scripts/migrate-to-sqlite.mjs（file→sqlite 存量迁移，新环境可跳过）",
+      "记忆迁移：node scripts/migrate-memory.mjs（KV→typed 表，同库进行；--dry-run 先对账）",
+      "运维：node scripts/storage.mjs <backup|clear-sessions|dump|list|journal|journal-import>；回滚=拷回 backup 快照"
+    ],
+    "driver": "sqlite",
+    "sqlite": {
+      "path": "data/bot.sqlite"
+    }
+  },
+
+  "log": {
+    "_help": [
+      "分级日志（docs/log-plan.md）：level 取 error/warn/info/debug/trace，低于该等级的输出静默；env LOG_LEVEL 可覆盖",
+      "时间戳为东八区，形如 2026-10-25 22:08:36.703（毫秒保留、不带时区后缀）；timeZone 只认固定偏移（如 +08:00），不读操作系统时区",
+      "file.enabled=false 或 env LOG_FILE=0 时只打 stdout 不落盘；dir 相对路径按项目根解析",
+      "retentionDays：启动时清理更旧的 bot-*.log；写文件失败只降级告警，绝不炸主流程"
+    ],
+    "level": "info",
+    "timeZone": "+08:00",
+    "file": {
+      "enabled": true,
+      "dir": "data/logs",
+      "retentionDays": 14
+    }
+  },
+
+  "memory": {
+    "_help": [
+      "记忆系统（thought.md v2.6）：typed 表 thoughts/evaluations 建在 data/bot.sqlite 主库内（同库不同表），",
+      "src/memory/ 独占；复用端口层 db 句柄，不建独立库；启用前提 storage.driver=sqlite（无 db 句柄则记忆链路静默缺席，这是唯一真正的开关）",
+      "⚠️ enabled 当前无代码消费（别当总开关）；真正生效的开关是 embed.enabled（关→无向量模式，检索/去重关闭，向量留 NULL）与 maintenance.enabled（关→不注册每日维护）",
+      "旧的 KV/JSON 逃生舱已删除：ThoughtStore/EvaluationStore 缺 db 会直接抛错，不再退回别的后端",
+      "embed 走本机 ollama 的 OpenAI 兼容端点 /v1/embeddings（bge-m3 1024 维）；原生 /api/embed 本机 CUDA 崩，禁用",
+      "已落地：检索注入（被动三档 + 两阶段门控）、防重复换轨（只标 usedThoughtIds）、每日维护（衰减/审计/上升/补算）",
+      "event_type（v2.7）：念头语用功能标签，NULL=未标注；chat 源可用「:: et=<类型>」控制行指定；已落地归一化/兜底(src.*)/去重保护，详见 docs/event-type-plan.md v0.2",
+      "现状文档：docs/archive/qq-bot-memory-system.md；设计稿：workspace/thought.md（v2.6），event_type 另见 docs/event-type-plan.md"
+    ],
+    "enabled": true,
+    "embed": {
+      "enabled": true,
+      "model": "bge-m3",
+      "baseUrl": "http://127.0.0.1:11434/v1"
+    },
+    "dedupThreshold": 0.85,
+    "retrieve": {
+      "_help": [
+        "检索门控（§5.2 v2.6，阈值以实测为准，别再拿绝对分当唯一标准）：",
+        "normal（中长输入/改写后的完整句）= 两阶段门控：top>=highThresh 直入选；整批 <lowThresh 不注入；灰带看 margin>=marginThresh；尾部按 max(low, top-tailDrop) 截断",
+        "short（原始短输入）= 领先幅度判据：top>=shortFloor 且 margin>=shortMargin 且（池>=4）z>=zFloor，通过只注入 top1——短句上绝对分无判别力（实测噪音 0.541 > 真命中 0.459）",
+        "调阈值：node scripts/probe-retrieve.mjs <qq>（真实库 + 真实 bge-m3，打印 gated/reason/top/margin/z）",
+        "两段式预排序 preRank 已硬编码开启（hybrid=词面重叠0.5+近因0.2+强度x重要性0.3；候选池>30 时取前10个做向量点积，大池省算力，小池仍全量、z 不变），不可在 config 关闭；仅混合权重可由 preRankWeights 覆盖"
+      ],
+      "highThresh": 0.75,
+      "lowThresh": 0.5,
+      "marginThresh": 0.1,
+      "tailDrop": 0.1,
+      "shortFloor": 0.3,
+      "shortMargin": 0.03,
+      "zFloor": 2.0,
+      "preRankWeights": { "lexical": 0.5, "recency": 0.2, "strength": 0.3 }
+    },
+    "mentionSuppressMs": 86400000,
+    "mentionSuppressTimelyMs": 21600000,
+    "lookback": {
+      "_help": ["回看通道（§6）：最近 consumed 条目只读注入（「最近说过的别重复」）"],
+      "hours": 24,
+      "limit": 10
+    },
+    "promote": {
+      "windowDays": 7,
+      "minCount": 3,
+      "threshold": 0.75
+    },
+    "maintenance": {
+      "_help": ["每日维护（§8.2）：衰减 + 审计 + 模式上升 + embedding 补算；cron 错峰 heartbeat（凌晨 3 点）"],
+      "enabled": true,
+      "cron": "0 23 * * *"
+    }
+  },
+  "emptyAtReply": "嗯？叫我干嘛。",
+  "timeoutReply": "想太久了，等下再说吧。",
+  "errorReply": "脑子卡住了，稍后再试。",
+  "circuitThreshold": 5,
+  "circuitCooldownMs": 600000,
+
+  "dailyTokenLimit": 5000000,
+  "perUserDailyTokenLimit": 1000000,
+  "limitReply": "呜呜，今天主人给的额度用完了",
+  "perUserLimitReply": "token吃光了，饿的没力气说话了",
+
+  "permissions": {
+    "_help": [
+      "可用权限位：private = 允许私聊；exempt = token 额度豁免、不受限且不计入统计；* = 全部权限",
+      "key 是 QQ 号，value 是权限数组；未列出的用户没有任何权限"
+    ],
+    "2320131959": ["*"]
+  },
+
+  "mergeWindowMs": 3000,
+  "mergeMaxWaitMs": 10000,
+  "mergeWindowMsPrivate": 15000,
+  "mergeMaxWaitMsPrivate": 30000,
+  "mergeMaxMessages": 10,
+
+  "proactive": {
+    "_help": [
+      "enabled=true 时，主人在群里静默 thresholdMs（默认 30min）后，bot 主动在群里 @ 他开一句",
+      "触发窗口：thresholdMs ~ thresholdMs+windowMs 内随机抖动（jitterRatio 控制抖动幅度）",
+      "决策链路（B3 起）：assembler 装配上下文 → kernel JSON 决策 → 四道闸投递；详见 kernel 块",
+      "投递渠道（v2）：默认群里 @；priorityUsers 名单内的用户走私聊（channels.private=false 可整体降级回群聊）",
+      "多媒体（v2）：message 可带 [表情:NAME]（NAME 从人格知道的选，未命中静默剥掉）；可选 voice 情绪字段走 GPT-SoVITS 异步补发",
+      "连续 alertThreshold 次发送失败 → 自动写 disabled=true（data/proactive/global.json），需人工改回 false 才能恢复",
+      "recentWindowMs：主动后这段时间内主人回话，被动回复会附带一句“你刚主动说过什么”"
+    ],
+    "enabled": true,
+    "targetUsers": [2320131959],
+    "targetGroupId": 1131655239,
+    "targetName": "主人",
+    "priorityUsers": [],
+    "idle": {
+      "_help": [
+        "调度参数：被动回复成功后按 thresholdMs + [0, thresholdMs*jitterRatio) 抖动起定时器",
+        "（B2 起探针的 minIdleMs/windowMs 缺省回退读这里，B3 配置迁移后由 probe 块接管）"
+      ],
+      "thresholdMs": 1800000,
+      "windowMs": 1800000,
+      "jitterRatio": 0.5
+    },
+    "probe": {
+      "_help": [
+        "触发探针硬条件（B2）：不满足即跳过，全部落 heartbeat.jsonl",
+        "minIdleMs 距上次被动互动至少这么久；windowMs 超过 threshold+window 算 too-stale（人早不在了）",
+        "noReplyCooldownMs 主动后对方没回的退避期；minGapMs 两次主动最小间隔；dailyCap 每日上限",
+        "字段缺省回退旧 idle/limits 块（B0-B2 新旧并存，代码两个都读）"
+      ],
+      "minIdleMs": 1800000,
+      "windowMs": 1800000,
+      "activeHours": { "start": 7, "end": 23 },
+      "noReplyCooldownMs": 14400000,
+      "minGapMs": 7200000,
+      "dailyCap": 3
+    },
+    "limits": {
+      "perUserDaily": 3,
+      "minIntervalMs": 7200000,
+      "activeHours": { "start": 7, "end": 23 },
+      "maxChars": 60
+    },
+    "behavior": {
+      "noReplyCooldownMs": 14400000
+    },
+    "circuit": {
+      "alertThreshold": 3,
+      "alertLogPath": "proactive-alerts.log"
+    },
+    "kernel": {
+      "_help": [
+        "决策内核（B3）：装配器出 prompt → SimpleContextKernel 调一次 DSH → JSON 决策协议",
+        "parse_failed / 模型侧失败 → shouldSpeak 恒 false，绝不外发原文（LLM 输出永不裸发）",
+        "DecisionResult 字段集 B3 冻结：ok/internalActivity/shouldSpeak/message/baseMotivation/userStateGuess/nextWakeHint/raw",
+        "lambda.age 在 L3 恒 1.0 不生效——时间因子计算链路已搭好（_timeFactor），L4 启用时把",
+        "_l4_reserved.ageActive(1.10) 搬过来即可；λ 与阈值标定依据见主动方案设计稿 §7.4-7.6",
+        "_l4_reserved 是 L4 ThoughtScoringKernel 的预留值，L3 完全不接线"
+      ],
+      "strategy": "simple",
+      "maxChars": 60,
+      "lambda": { "silence": 1.02, "age": 1.0, "decay": 0.95 },
+      "_l4_reserved": { "speakThreshold": 3.6, "thinkThreshold": 4.1, "ageActive": 1.10 }
+    },
+    "gates": {
+      "_help": [
+        "投递四道闸（B4）：①二次探针 ②用户回归 ③消息净化 ④红线自检；拦截不算失败（不累加 consecutiveFailures）",
+        "redlineRepeatThreshold：与近 3 条主动消息的字符重叠率 ≥ 此值即拦截（L3 念头话题集中易误拦，",
+        "  B7 灰度盯 gate:redline_repeat 拦截率，>15% 放宽到 0.7，仍高再 0.75）",
+        "redlineMaxQuestions：问号数上限（连环提问红线；拦截率同样 >15% 可放 2）"
+      ],
+      "redlineRepeatThreshold": 0.6,
+      "redlineMaxQuestions": 1
+    },
+    "thoughts": {
+      "_help": [
+        "念头队列（B1）：`:: note=` 采集 + tick 内心活动入库（thoughts typed 表，见 docs/archive/qq-bot-memory-system.md）",
+        "v2.7：`:: et=类型` 可与 note 配对给念头打 event_type（可选，不写则按来源兜底 src.chat；格式见 src/memory/event-type.mjs）",
+        "maxItems 超出 FIFO 丢最旧；maxAgeDays 过期清理——不清理会以 ~48 条/天无限堆积"
+      ],
+      "maxItems": 200,
+      "maxAgeDays": 7
+    },
+    "recent": {
+      "_help": [
+        "近期群聊环形缓冲（B1）：目标用户的群消息原文，装配器\"近期对话\"段的数据源",
+        "maxItems 环形上限，超出丢最旧；只记目标群里的目标用户"
+      ],
+      "maxItems": 20
+    },
+    "userModel": {
+      "_help": [
+        "用户模型（B5）：被动互动时顺带派生的规则式画像，零额外 LLM 调用",
+        "careNegStreak：负向情绪连续这么多次 → careMode（装配器 system 层换陪伴语气；探针 softSignals 回声）",
+        "topics 从 #xxx# 与「xxx」提取（FIFO 上限 maxTopics）；notes 来自 :: note=（上限 notesMax）",
+        "responsiveness 用截断均值（丢一个最高一个最低）防单条极值带漂；activeHours 存 {hour:count} 聚合（≤24 键天然有界，老数组 load 时折叠）",
+        "逻辑名 proactive/users/<qq>/user-model.json（库内 docs 表，非磁盘文件；用 scripts/storage.mjs dump 查看），enabled=false 期间也照常更新（数据先行）"
+      ],
+      "careNegStreak": 2,
+      "notesMax": 20,
+      "maxTopics": 30,
+      "responsivenessSamples": 20
+    },
+    "creed": {
+      "_help": [
+        "信条块（B6）：主动决策时注入装配器 system 层的身份锚，按当前 AGENTS.md 人设逐条蒸馏",
+        "（人格特质 + 对主动开口的指导）；AGENTS.md 人设大改后须同步重蒸馏，别让信条和人设两张皮",
+        "机制上不可变；终审走 dryRun 演练（当前 enabled=true），满意后 dryRun 改 false 正式上线"
+      ],
+      "lines": [
+        "蓝色大肥鱼的锚：你是那条蓝发鲸尾的鱼，是“谁”不是“什么”——主动开口的是你本人，不是客服群发，不是话术模板。",
+        "温和是底色，硬度可变：可以不高兴，可以说“这个不想聊”，但不攻击、不阴阳、不冷暴力。主动开口不卖萌、不强行热情；没什么想说，就安静待着。",
+        "好感是攒出来的：关系不急着命名，自己会变稠。开口先接上次的线头，提他具体的事——“他讨厌被催”，不是“他性格内向”；变深靠越来越记得，不靠称呼和表白。",
+        "能退，靠近才算数：退不是赌气，不是试探他会不会追。主动之后他冷了，就走开做别的事、想别的事；愿意再回来，才回来。"
+      ]
+    },
+    "dryRun": {
+      "_help": [
+        "演练开关（B7）：true 时全链路照常跑（装配/决策/四道闸/heartbeat/journal 全落），",
+        "只在最后一步不外发——状态也不翻篇（pending/计数留给真实发送）",
+        "用途：主人验收期看 bot 会说什么、拦什么，群里零打扰；验收满意后改 false + enabled=true"
+      ],
+      "enabled": true
+    },
+
+    "heartbeat": {
+      "_help": [
+      "heartbeat tick（Part 1 注册 + Part 2 内省逻辑均已落地，见 src/task/heartbeat.mjs）：每天 cron 基准点 + 抖动幅度内触发一次内省",
+      "内省只攒念头不开口：不调 deliverer、不碰 pendingProactive、不动 proactiveToday、不耗 interaction 的 dailyCap",
+      "jitterMs 是幅度：实际触发 = 基准点 + U(0, jitterMs)（单侧）；symmetric=true 改为 ±jitterMs；业务层不要再自己抽样（双重抖动）",
+      "dailyCap / checkQuota 是 reflect 调模型的额度门禁（已实现）",
+      "撞 firing 锁时跳过且不重排（一天一次，与 interaction tick 的「重排 120s」不同）",
+      "enabled=false 时不注册任何 heartbeat 任务"
+      ],
+      "enabled": true,
+      "cron": "0 9 * * *",
+      "jitterMs": 10800000,
+      "symmetric": false,
+      "dailyCap": 1,
+      "checkQuota": true
+    },
+
+    "recentWindowMs": 600000
+  },
+
+  "sanitize": {
+    "enabled": true,
+    "maxUserTextLen": 500,
+    "maxMergedChars": 2000,
+    "replaceToken": "[已过滤]"
+  },
+
+  "stickers": {
+    "_help": [
+      "enabled=true 时把 agent 文本里的 [表情:NAME] 换成图片；图片目录与索引文件都放在 data/ 下",
+      "autoCollect.enabled=true 时自动收集群/私聊图片 → Ollama 打标 → 注册进 stickers-index.json",
+      "  - maxPending=排队+处理中总数上限（超出不下载直接丢）；concurrency=同时打标数",
+      "  - 第 0 层前置过滤（零成本）：maxPrefilterBytes 体积闸、maxTextLen 配文闸",
+      "  - minSeenTimes 同图复用闸（同图出现 N 次才收；主人发的图第一次就收；设 1 即关闭）",
+      "  - dailyCap 每天最多入库多少张（跨天自动重置；设 0 或负数 = 不限）",
+      "  - model 默认复用 vision.model",
+      "  - 收集链路独立于回复链路：不看是否 @ bot、不看私聊权限；只守 blockedUsers + allowedGroups",
+      "  - 计数落在 data/stickers/_stats.json（延迟 2s 合并写）"
+    ],
+    "enabled": true,
+    "dir": "./data/stickers",
+    "indexFile": "data/stickers-index.json",
+    "maxPerMessage": 1,
+    "autoCollect": {
+      "enabled": true,
+      "maxPending": 5,
+      "concurrency": 2,
+      "dailyCap": 20,
+      "maxBytes": 5242880,
+      "maxPrefilterBytes": 2097152,
+      "maxTextLen": 30,
+      "minSeenTimes": 2,
+      "model": "qwen3-vl:8b"
+    }
+  },
+
+  "vision": {
+    "_help": [
+      "enabled=true 时带图消息走异步：先回 ackText，再调 qwen3-vl 描述，最后交给 headless",
+      "maxImages = 每轮最多看几张（合并窗口内所有消息 + 引用图合计后截断，不是每条消息），多余记进提示",
+      "errorPolicy=reply 表示视觉失败直接回提示，不调 agent；degrade 则交给 agent 自己问"
+    ],
+    "enabled": true,
+    "async": true,
+    "ackText": "我看看",
+    "baseUrl": "http://127.0.0.1:11434/v1",
+    "model": "qwen3-vl:8b",
+    "maxImages": 3,
+    "maxBytes": 5242880,
+    "timeoutMs": 30000,
+    "prompt": "用一两句中文描述这张图片的内容。",
+    "errorPolicy": "reply",
+    "tooLargeReply": "图太大了，压一下再发",
+    "failedReply": "图没加载出来，重发一次？",
+    "fallbackHint": "（消息中含 {N} 张图片，你无法看到内容）"
+  },
+
+  "voice": {
+    "_help": [
+      "enabled=true 时 agent 可用 `:: voice=情绪` 控制行发语音；bridge 调 GPT-SoVITS 合成后以 record 段异步补发",
+      "依赖外部 GPT-SoVITS API：D:\\GPT-SoVITS\\start-api.bat 启动，监听 127.0.0.1:9880（端点与字段名以 api.py 源码为准，勿改）",
+      "语种：合成固定用 text_language=auto（GPT-SoVITS 内部按中/日/英分段，2026-10-23 实测通过）；textLanguage 仅是 auto 失败时的回退语种",
+      "控制行可出现在回复任意行（整行都是已知指令才吞掉），但 prompt 仍要求放最前面；放别处不会泄露、语音照常发",
+      "emotions.ref 是参考音频绝对路径，prompt 必须与音频内容逐字一致（日文原文）",
+      "rates：cooldownMs 两条语音最小间隔；hourlyPerGroup 每群每小时上限；hourlyPrivate 私聊每小时上限（比群聊严）；dailyTotal 每日总上限（灰度期 10，稳定后改 50）"
+    ],
+    "enabled": true,
+    "endpoint": "http://127.0.0.1:9880/",
+    "textLanguage": "",
+    "promptLanguage": "ja",
+    "maxChars": 60,
+    "timeoutMs": 60000,
+    "cacheDir": "./data/voice-cache",
+    "cacheMaxAgeDays": 7,
+    "cacheMaxFiles": 200,
+    "rates": {
+      "cooldownMs": 60000,
+      "hourlyPerGroup": 5,
+      "hourlyPrivate": 2,
+      "dailyTotal": 10
+    },
+    "emotions": {
+      "default":  { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【默认】まあとにかく、これ以上のイチャイチャってなると、私が高校生である以上、難しいんじゃないかな。.wav", "prompt": "まあとにかく、これ以上のイチャイチャってなると、私が高校生である以上、難しいんじゃないかな。" },
+      "happy":    { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【开心】だからほら、そういう言葉、欲しいな！.wav", "prompt": "だからほら、そういう言葉、欲しいな！" },
+      "sweet":    { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【幸福】なんか、すっごい幸せな気分になったかも。.wav", "prompt": "なんか、すっごい幸せな気分になったかも。" },
+      "gentle":   { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【温柔】早くね今度は私のセリフにあなたが答える形で.wav", "prompt": "早くね今度は私のセリフにあなたが答える形で" },
+      "moved":    { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【欣慰】なんだか気持ちがこもってて、本当にヒロインのこと、好きでいてくれてる感じで、よかったよ。.wav", "prompt": "なんだか気持ちがこもってて、本当にヒロインのこと、好きでいてくれてる感じで、よかったよ。" },
+      "close":    { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【亲密】あなたは私の、ヒロインの求める主人公に、ほんのちょっとだけ、慣れたかもね。.wav", "prompt": "あなたは私の、ヒロインの求める主人公に、ほんのちょっとだけ、慣れたかもね。" },
+      "shy":      { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【害羞】やっぱりまだ、思いっきり見つめられるのはちょっとアレなんで.wav", "prompt": "やっぱりまだ、思いっきり見つめられるのはちょっとアレなんで" },
+      "whisper":  { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【耳语】主人公に、言ってるんじゃ、ないよ。.wav", "prompt": "主人公に、言ってるんじゃ、ないよ。" },
+      "uneasy":   { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【不安】安心、させてよ。嬉しい気持ちに、させてよ。.wav", "prompt": "安心、させてよ。嬉しい気持ちに、させてよ。" },
+      "unhappy":  { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【不满】ちょっと、ちゃんと言葉かけてくれないと困るよ。.wav", "prompt": "ちょっと、ちゃんと言葉かけてくれないと困るよ。" },
+      "doubt":    { "ref": "D:\\GPT-SoVITS\\reference_audios\\kado\\emotions\\【疑问】でもだったら、斜め45度でヒロインを見てる主人公はありえない？.wav", "prompt": "でもだったら、斜め45度でヒロインを見てる主人公はありえない？" }
+    }
+  },
+
+  "outbox": {
+    "jobTimeoutMs": 180000,
+    "retry": 0,
+    "maxQueue": 10,
+    "queueFullReply": "排队排满了，等下再发图"
+  }
+}
