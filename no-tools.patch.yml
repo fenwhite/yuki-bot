@@ -2,11 +2,11 @@
 # 用法：dsh --profile headless --patch <本文件> "<task>"
 # 注意：保留 pwsh-sandbox / bash-sandbox 服务，只关闭 tool-*，避免 permission 插件挂起。
 #
-# ⚠️ 增删任何工具后必须备份并清空 data/sessions.json 再重启：
-# DSH 会话历史里，中途出现的工具会被记成「新增工具」，其 API 声明强制 defer_loading=true；
-# 旧会话基准是零工具时全部工具都延迟 → API 400 "at least one tool must have
-# defer_loading=false. All tools cannot be deferred."。全新会话以当前工具集为基准，不受影响。
-# （2026-10-24 踩坑：放开 tool-web 后旧会话全部报此错，重置后恢复。）
+# 工具面变更说明：
+# 2026-10-24 曾踩坑：旧会话中途新增工具会被记成「新增工具」，API 声明强制 defer_loading=true，
+#   旧会话零工具基准下全部工具延迟 → 400 "at least one tool must have defer_loading=false"。
+# 2026-10-31 起 dsh 已支持工具动态发现，旧会话新增工具不再触发该 400 —— 增删工具**无需**清 data/sessions.json。
+# （历史警告保留备查：若退回旧 dsh 版本，仍需备份+清 data/sessions.json 再重启。）
 - id: tool-pwsh
   disabled: true
 - id: tool-bash
@@ -57,3 +57,18 @@
         maxResults: 3
         maxQueryChars: 256
         maxDescriptionChars: 160
+
+# ===== 知乎 MCP（dsh 原生 mcp-client 挂载；qq-bot 不写代码）=====
+# 前置：C:\Users\23201\.cn-scraper-cookies\zhihu.json（手动导出 z_c0 / d_c0）
+# 改本段 = 工具面变化；dsh 已支持工具动态发现，无需清会话
+- insert:
+    - id: mcp-zhihu
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: zhihu
+        transport: stdio
+        command: 'D:/conda_env/bot/python.exe'   # 绝对路径：bot 链路 PATH 无 conda 环境，裸 python 会落到商店占位
+        args: ['-m', 'cn_scraper_mcp.server']
+        cwd: 'D:/workspace/dsh/qq-bot'
+        toolCallTimeoutMs: 20000
+        failOnStartupError: false                 # 服务挂了不让 harness 起不来

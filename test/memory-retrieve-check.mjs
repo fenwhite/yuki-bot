@@ -12,7 +12,6 @@ import {
   isShortInput,
   FOLLOWUP_RE,
   RETRIEVE_DEFAULTS,
-  resolvePreRank,
 } from '../src/memory/retrieve.mjs';
 
 let pass = 0;
@@ -197,41 +196,6 @@ function mockRepo(items) {
   assert('searchSimilar 遵守 limit', hits.length === 2);
   const all = searchSimilar(repo, 'u1', f32([1, 0, 0]), { limit: Infinity });
   assert('searchSimilar limit:Infinity 返回全池（z 计算用）', all.length === 3);
-}
-
-// ── searchSimilar 两段式 preRank（大池截到 top-k 再打分；小池全量不变）──
-{
-  // preRank 已硬编码开启（key=hybrid / top=10 / poolThreshold=30），不再由 config 控制
-  const def = resolvePreRank(null, 'q');
-  assert('resolvePreRank 无配置→硬编码 hybrid+top10+pool30', def.key === 'hybrid' && def.top === 10 && def.poolThreshold === 30 && def.queryText === 'q');
-  const def2 = resolvePreRank({}, 'q');
-  assert('resolvePreRank 空对象→同样硬编码', def2.key === 'hybrid' && def2.top === 10 && def2.poolThreshold === 30);
-  const none = resolvePreRank({ preRank: 'none' }, 'q');
-  assert('resolvePreRank 即便 config 写 none 也硬编码开启', none.key === 'hybrid' && none.top === 10 && none.poolThreshold === 30);
-  const pr = resolvePreRank({ preRankWeights: { lexical: 0.5, recency: 0.2, strength: 0.3 } }, '周末');
-  assert('resolvePreRank 权重来自 config（其余硬编码）', !!pr && pr.key === 'hybrid' && pr.top === 10 && pr.poolThreshold === 30 && pr.queryText === '周末');
-
-  // 大池 40 行，全部 embedding=[1,0,0]（dot 全等），只有词面重叠区分预排序
-  const big = Array.from({ length: 40 }, (_, i) => ({ id: 'a' + i, vec: [1, 0, 0] }));
-  const bigRepo = mockRepo(big);
-  const full = searchSimilar(bigRepo, 'u1', f32([1, 0, 0]), { limit: Infinity });
-  assert('大池无 preRank 全量打分（40）', full.length === 40, `len=${full.length}`);
-
-  // lexical 预排序：query='a5' 与 content-a5 有字 bigram 重叠，应进 top10 被打分
-  const lexPr = { key: 'lexical', top: 10, poolThreshold: 30, weights: { lexical: 1 }, queryText: 'a5' };
-  const cut = searchSimilar(bigRepo, 'u1', f32([1, 0, 0]), { limit: Infinity, preRank: lexPr });
-  assert('大池 preRank 只给 top10 解码+dot', cut.length === 10, `len=${cut.length}`);
-  assert('preRank 命中词面重叠的 a5', cut.some((h) => h.obj.id === 'a5'), `ids=${cut.map((h) => h.obj.id).join(',')}`);
-
-  // 小池（3 行）即便开着 preRank 也不截断：池<=poolThreshold 走全量
-  const smallRepo = mockRepo([
-    { id: 's0', vec: [1, 0, 0] },
-    { id: 's1', vec: [1, 0, 0] },
-    { id: 's2', vec: [1, 0, 0] },
-  ]);
-  const smallPr = resolvePreRank({}, 's1');
-  const small = searchSimilar(smallRepo, 'u1', f32([1, 0, 0]), { limit: Infinity, preRank: smallPr });
-  assert('小池 preRank 不截断（全量 3）', small.length === 3, `len=${small.length}`);
 }
 
 // ── 短输入不再硬短路（v2.6：词表只决定改写，不决定检不检）──

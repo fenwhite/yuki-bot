@@ -11,7 +11,7 @@ import { reviveUser } from './proactive/state.mjs';
 import { ThoughtStore } from './proactive/thoughts.mjs';
 import { ThoughtRepo } from '../memory/thought-repo.mjs';
 import { ensureMemorySchema } from '../memory/db.mjs';
-import { retrieveForContext, formatSegment, isShortInput, FOLLOWUP_RE, resolvePreRank } from '../memory/retrieve.mjs';
+import { retrieveForContext, formatSegment, isShortInput, FOLLOWUP_RE } from '../memory/retrieve.mjs';
 import { resolveEventType } from '../memory/event-type.mjs';
 import { RecentStore } from './proactive/recent.mjs';
 import { UserModelStore } from './proactive/user-model.mjs';
@@ -63,12 +63,8 @@ export class Proactive {
    *   storage 可选（storage-plan）：createStorage() 的产物；不传则按 dataDir
    *   自建 file 驱动（旧签名兼容，测试零改动）。换数据库只换 storage，本类零改动。
    */
-  constructor({ config, memory, dataDir, sessions, runner, sendMsg, log, isBusy, circuitOpen, now, random, deliverer, stickers, scheduler, storage }) {
+  constructor({ config, dataDir, sessions, runner, sendMsg, log, isBusy, circuitOpen, now, random, deliverer, stickers, scheduler, storage }) {
     this.cfg = config || {};
-    // 记忆系统配置（embed/retrieve/dedupThreshold/maintenance/promote/lookback…）
-    // 在顶层 config.memory，与 config.proactive 平级；单独传入，避免从本模块 cfg 误读。
-    // 兜底 this.cfg.memory 以兼容把 memory 塞进 config 字段的测试写法。
-    this.memCfg = memory || this.cfg.memory || {};
     this.dataDir = dataDir;
     this.sessions = sessions;
     this.runner = runner;
@@ -163,7 +159,7 @@ export class Proactive {
         //   专名的过拟合。结构化区分信号的正确落点是 event_type 列 + 去重规则，
         //   不是往 query 里塞标签（docs/event-type-plan.md §2.5）。
       }
-      const memCfg = this.memCfg || {};
+      const memCfg = this.cfg.memory || {};
       const r = await retrieveForContext(store.repo, store._embedFn, String(qq), query, {
         highThresh: memCfg.retrieve?.highThresh,
         lowThresh: memCfg.retrieve?.lowThresh,
@@ -174,7 +170,6 @@ export class Proactive {
         zFloor: memCfg.retrieve?.zFloor,
         limit: 3,
         mode,
-        preRank: resolvePreRank(memCfg.retrieve, query),
       });
       // 可观测（§5.2 v2.6）：演练期靠这行调阈值（门控理由 + 三项判据全打）
       this.log(
@@ -263,10 +258,10 @@ export class Proactive {
       now: this.now,
       log: this.log,
       embed: {
-        enabled: this.memCfg.embed?.enabled !== false,
-        model: this.memCfg.embed?.model,
-        baseUrl: this.memCfg.embed?.baseUrl,
-        dedupThreshold: this.memCfg.dedupThreshold,
+        enabled: this.cfg.memory?.embed?.enabled !== false,
+        model: this.cfg.memory?.embed?.model,
+        baseUrl: this.cfg.memory?.embed?.baseUrl,
+        dedupThreshold: this.cfg.memory?.dedupThreshold,
       },
     });
   }
@@ -757,7 +752,7 @@ export class Proactive {
   async _send(st, idleMs, channel = 'group') {
     const qq = st.qq;
     const um = await this._userModel(qq);
-    const memCfg = this.memCfg || {};
+    const memCfg = this.cfg.memory || {};
     const tStore = this._thoughtStore(qq);
 
     // 1. 上下文装配（B3：assembler 取代 _buildPrompt 的 A/B 策略二选一；
@@ -773,7 +768,6 @@ export class Proactive {
       highThresh: memCfg.retrieve?.highThresh,
       lowThresh: memCfg.retrieve?.lowThresh,
       limit: 6,
-      preRank: resolvePreRank(memCfg.retrieve, recentText),
     }) ?? [];
     const lookback = tStore?.lookback({
       hours: memCfg.lookback?.hours ?? 24,

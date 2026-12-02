@@ -193,33 +193,6 @@ function makeScriptedRouter(scripts, log = noopLog) {
   hit2.totalImages = 1;
   await r2._processVisionAsync(hit2);
   check('vision too-large: not noted', r2.errors.peek(hit2.sessionKey).length === 0);
-
-  // 部分失败（看到一张、没看到一张）：不算服务失败，不记 note——
-  // LLM 已通过"另有 N 张没看到"知道情况，且本轮它有内容可回
-  let partialInput = null;
-  const sentPartial = [];
-  const rPart = new Router({
-    config,
-    dataDir: '/tmp/qq-bot-test-em-vision3',
-    sessions: { get: () => null, set: async () => {}, delete: async () => {}, load: async () => {} },
-    usage: { check: () => null, add: async () => {}, total: 0, usedBy: () => 0 },
-    perms: { has: () => false },
-    callDsh: async (args) => {
-      partialInput = args.text;
-      return { ok: true, text: '看到了', sessionId: 'sid', usage: { totalTokens: 1 } };
-    },
-    sendMsg: async (hit, segs) => sentPartial.push(segs.map((s) => s.data?.text ?? '').join('')),
-    sanitize: null,
-    vision: { enabled: true, useAsync: true, describe: async () => ({ ok: true, text: '一只猫', failed: 1 }) },
-    log: noopLog,
-  });
-  const hitPart = makeHit('看图');
-  hitPart.images = [{ url: 'http://example.com/c.png' }, { url: 'http://example.com/d.png' }];
-  hitPart.totalImages = 2;
-  await rPart._processVisionAsync(hitPart);
-  check('vision 部分失败：不记 note', rPart.errors.peek(hitPart.sessionKey).length === 0, `len=${rPart.errors.peek(hitPart.sessionKey).length}`);
-  check('vision 部分失败：miss hint 进 agent 输入', partialInput?.includes('（另有 1 张图片没看到）'), `input=${JSON.stringify(partialInput?.slice(0, 80))}`);
-  check('vision 部分失败：正文照发', sentPartial[0] === '看到了', `sent=${JSON.stringify(sentPartial)}`);
 }
 
 // --- 4. Deliverer._sendVoice：synth !ok → 记录 ---

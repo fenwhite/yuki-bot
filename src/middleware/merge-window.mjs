@@ -87,24 +87,10 @@ export class MergeWindow {
     const first = items[0];
     const text = items.map((h) => h.text).filter(Boolean).join('\n').trim();
     const replied = items.flatMap((h) => h.replied || []); // 窗口内所有引用一并带上
-
-    // v2: images 必须显式 flatMap——此前 {...first} 只保留首条消息的图，
-    // 同窗后续消息的图片会静默丢失（"图文同窗"的核心 bug）。
-    // 聚合字段写在 ...first 之后，避免被首条覆盖。
-    // 数量截断不在这里做：留给 router 按"每轮 maxImages"统一截一次，
-    // 否则 10 条消息 × 3 张 = 30 次串行 Ollama，必破 outbox 180s jobTimeout。
-    const merged = {
-      ...first, // atSelf / kind / sessionKey / userId / isMaster 等会话字段沿用首条
-      text,
-      images: items.flatMap((h) => h.images || []),
-      totalImages: items.reduce((n, h) => n + (h.totalImages || 0), 0),
-      rejectedImages: items.reduce((n, h) => n + (h.rejectedImages || 0), 0),
-      count: items.length,
-      replied,
-    };
+    const merged = { ...first, text, count: items.length, replied };
 
     if (items.length > 1) {
-      this.log(`[router] merged ${items.length} message(s) for ${key} images=${merged.images.length}`);
+      this.log(`[router] merged ${items.length} message(s) for ${key}`);
     }
 
     this.onReady(merged);

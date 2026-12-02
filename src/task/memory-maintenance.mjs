@@ -43,7 +43,7 @@ export class MemoryMaintenance {
   }
 
   register() {
-    const cfg = this.host.memCfg?.maintenance || this.host.cfg?.memory?.maintenance || {};
+    const cfg = this.host.cfg.memory?.maintenance || {};
     if (cfg.enabled === false) return;
     const cron = cfg.cron || '0 3 * * *';
     this.host.scheduler.scheduleRecurring(
@@ -229,7 +229,7 @@ export class MemoryMaintenance {
 
   /** D 模式上升：7 天内 cosine ≥ 0.75 的同主题 ≥3 条 → consolidated。 */
   async _promote(qq, store, stats) {
-    const cfg = this.host.memCfg?.promote || this.host.cfg?.memory?.promote || {};
+    const cfg = this.host.cfg.memory?.promote || {};
     const windowMs = (cfg.windowDays ?? 7) * DAY_MS;
     const minCount = cfg.minCount ?? 3;
     const threshold = cfg.threshold ?? 0.75;

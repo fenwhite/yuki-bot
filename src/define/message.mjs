@@ -16,19 +16,16 @@ import { sessionKey } from '../utils/keys.mjs';
  */
 
 const DEFAULT_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const DEFAULT_MAX_IMAGES = 1;
 
 /**
- * 段解析需要的图片体积上限（来自 config.vision）。
- *
- * 注意：`maxImages`（每轮最多看几张）**不在这里**——数量截断在 router 每轮只做一次，
- * 作用于「主消息图 + 引用图 + 合并窗口内所有消息图」的合集。放在段解析里会让
- * 一条消息的图还没进队列就被砍，引用图还得跟主消息图抢名额。
- *
+ * 段解析需要的图片上限（来自 config.vision）。
  * @param {object} [config]
  */
 export function visionLimits(config) {
   return {
     maxBytes: config?.vision?.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES,
+    maxImages: config?.vision?.maxImages ?? DEFAULT_MAX_IMAGES,
   };
 }
 
@@ -78,14 +75,7 @@ export function summarizeEvent(event) {
  * 自己，非 all 的 at 全部渲染。
  *
  * 图片预判只排除 `file_size` 明确超限的段；`file_size` 缺失（0）时放行，
- * 由视觉层下载时再兜底判断。
- *
- * 数量截断是**调用方可选**的：limits 里给了 maxImages 才截。
- * 主链路（router）走 `visionLimits`，**故意不带 maxImages**——数量截断由 router
- * 在每轮做一次（见 router._processVisionAsync），放在这里会让一条消息的图还没
- * 进队列就被砍、引用图还得跟主消息图抢名额。
- * 收集链路（`index.mjs` 的 COLLECT_LIMITS）带 maxImages=10，用来防一条消息
- * 十几张图瞬间打爆待处理队列——它跟视觉链路的目标不同，所以保留。
+ * 由视觉层下载时再兜底判断。最终截断到 `maxImages`。
  *
  * @param {object[]} segments 消息段数组
  * @param {{maxBytes?:number, maxImages?:number}} [limits]
@@ -104,8 +94,7 @@ export function summarizeEvent(event) {
  */
 export function parseSegments(segments, limits = {}, selfId = null) {
   const maxBytes = limits.maxBytes ?? DEFAULT_MAX_IMAGE_BYTES;
-  // 不给 maxImages 就一条不截（主链路如此，数量截断在 router 每轮做一次）
-  const maxImages = limits.maxImages ?? Infinity;
+  const maxImages = limits.maxImages ?? DEFAULT_MAX_IMAGES;
   const selfStr = selfId != null ? String(selfId) : null;
 
   const textParts = [];
@@ -154,15 +143,13 @@ export function parseSegments(segments, limits = {}, selfId = null) {
     }
   }
 
-  // —— 图片过滤（体积必过滤，数量按调用方给的 maxImages 可选截）——
-  // 主链路不带 maxImages，所以它拿到的 rejectedImages 语义纯粹是「图太大」，
-  // 不必再跟「本轮超 maxImages」分开，也就不用拆成两个桶。
-  // 引用图也不必再跟主消息图抢名额。
-  const sizeOk = allImages.filter((s) => {
-    const size = Number(s.data?.file_size || 0);
-    return !size || size <= maxBytes;
-  });
-  const accepted = sizeOk.slice(0, maxImages);
+  // —— 图片过滤 + 截断 ——
+  const accepted = allImages
+    .filter((s) => {
+      const size = Number(s.data?.file_size || 0);
+      return !size || size <= maxBytes;
+    })
+    .slice(0, maxImages);
 
   return {
     text: textParts.join(''),
@@ -177,7 +164,6 @@ export function parseSegments(segments, limits = {}, selfId = null) {
       fileSize: Number(s.data.file_size || 0),
     })),
     totalImages: allImages.length,
-    // 主链路（不带 maxImages）里这就是"因体积超限被排掉的张数"
     rejectedImages: allImages.length - accepted.length,
   };
 }
@@ -313,8 +299,7 @@ export function buildTaskText(hit) {
  * 不阻塞主流程——此时 replied 里不出现该项，下游按"无引用"处理。
  *
  * 每条 replied 项：{ id, text, images, totalImages, rejectedImages, segments }
- * 引用里的图片与主消息图片**分开存放**，到 router 里合并后统一按每轮 maxImages 截断
- *（各自先截的话，引用图会挤掉主消息图的名额）。
+ * 引用里的图片与主消息图片**分开存放**，避免挤占主消息的 maxImages 名额。
  * 引用消息的 text 与主消息同口径：「@他人」渲染为 [at:QQ] 占位符，
  * @ 机器人与 @ 全体成员不渲染（用 hit.selfId 判定）。
  *

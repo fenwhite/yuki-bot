@@ -10,18 +10,6 @@ import { normalizeAgentError, normalizeVisionError, buildErrorNotice } from '../
 import { resolveStickerQuery } from '../infra/stickers/sticker-query.mjs';
 
 /**
- * 给 agent 的「没看到几张图」上下文行。
- *
- * 计数来源有三类：图太大被段解析排掉 / 本轮超过 maxImages 被截 / 加载或推理失败。
- * 三者对 LLM 都**不可行动**（它不能压图、不能改上限、不能重拉），它只需要知道
- * 「还有 N 张没看到，别当成看见了」，所以合成一个计数、一行文案。
- *
- * 不进 config：单个 {N}、无按场景调优需求（同类 fallbackHint 有 {N} 且需按
- * errorPolicy 分流，故进 config）。这是规则「降级文案 SHOULD 进 config」的偏离，理由在此。
- */
-const MISS_HINT = '（另有 {N} 张图片没看到）';
-
-/**
  * 路由协调器。
  *
  * 这里只做"串起来"和"编排"，具体四件事都在各自模块里：
@@ -427,21 +415,12 @@ export class Router {
   async _processVisionAsync(hit, exempt) {
     await this.queue.run(hit.sessionKey, async () => {
       const cfg = this.config.vision || {};
-      const maxImages = cfg.maxImages ?? 1;
 
-      // 本轮图片合集：主消息（含合并窗口内所有消息）+ 引用。
-      // v2: 数量截断只在这里做一次——maxImages 语义是「每轮最多看几张」，
-      // 与"窗口内条数"解耦。放在段解析里的话，10 条消息 × 3 张 = 30 次串行
-      // Ollama，必破 outbox 180s jobTimeout；而且一条消息自带的几张图还没
-      // 进队列就被砍。顺序：主消息优先，其次引用。
       const quotedImages = (hit.replied || []).flatMap((r) => r.images || []);
       const allImages = [...hit.images, ...quotedImages];
-      const overLimit = Math.max(0, allImages.length - maxImages);
-      const seenImages = overLimit ? allImages.slice(0, maxImages) : allImages;
-      // 本轮真实图片总数 = 送进视觉的 + 被体积排掉的 + 被数量截掉的
-      const totalCount = seenImages.length + (hit.rejectedImages || 0) + overLimit;
+      const n = allImages.length;
 
-      const desc = await this._describeSafe(seenImages);
+      const desc = await this._describeSafe(allImages);
       const userLine = buildTaskText(hit);
 
       if (!desc.ok && (cfg.errorPolicy ?? 'reply') === 'reply') {
@@ -460,16 +439,10 @@ export class Router {
 
       let taskText;
       if (desc.ok) {
-        // 三类"没看到"合并计数：图太大 + 本轮超限 + 加载/推理失败。
-        // 不记 note——LLM 已经知道有图没看到，且本轮它有内容可回；再记一条
-        // 会让下一轮开头出现"图片处理失败"，与本轮正常回复的体感矛盾。
-        const missed = totalCount - seenImages.length + (desc.failed || 0);
-        taskText = `（对方发来 ${seenImages.length} 张图片，内容如下）\n${desc.text}`;
-        if (missed > 0) taskText += `\n${MISS_HINT.replace('{N}', String(missed))}`;
-        taskText += `\n\n${userLine}`;
+        taskText = `（对方发来 ${n} 张图片，内容如下）\n${desc.text}\n\n${userLine}`;
+        if (hit.rejectedImages > 0) taskText += `\n（另有 ${hit.rejectedImages} 张图片太大，没有看）`;
       } else {
-        // degrade 策略：视觉没结果，如实告诉 agent 消息里一共有几张图
-        const hint = (cfg.fallbackHint ?? '（消息中含 {N} 张图片，你无法看到内容）').replace('{N}', String(totalCount));
+        const hint = (cfg.fallbackHint ?? '（消息中含 {N} 张图片，你无法看到内容）').replace('{N}', String(n));
         taskText = `${hint}\n\n${userLine}`;
       }
 

@@ -139,64 +139,33 @@ export class Vision {
   }
 
   /**
-   * 多图描述。契约：不抛异常，失败返回 {ok:false, reason}。
-   *
-   * v2（此前只处理 images[0]，多图只描述第一张，数量与内容对不上）：
-   *   - 遍历全部图片，单图失败不逃逸（每张独立 try/catch，per infra 契约 SHOULD）
-   *   - 部分成功 → { ok:true, text, failed }；文案由调用方拼，本层不持有文案
-   *   - 全部失败 → reason 归并，归并值必须是 normalizeVisionError 认识的四枚举之一
-   *
    * @param {Array<{url?:string,file?:string}>} images
    * @param {object} [opts] Ollama 可选参数（temperature / format:'json' 等）
-   * @returns {Promise<{ok:true,text:string,failed:number} | {ok:false,reason:string}>}
+   * @returns {Promise<{ok:true,text:string} | {ok:false,reason:string}>}
    */
   async describe(images, opts = {}) {
-    if (!images?.length) return { ok: false, reason: 'empty' };
+    const first = images?.[0];
+    if (!first) return { ok: false, reason: 'empty' };
 
-    const parts = [];
-    const failures = [];
+    const url = first.url || first.file;
+    if (!url) return { ok: false, reason: 'download-failed' };
 
-    for (let i = 0; i < images.length; i++) {
-      const url = images[i]?.url || images[i]?.file;
-      if (!url) {
-        failures.push('download-failed');
-        this.log(`[vision] image#${i} no url/file`);
-        continue;
+    const loaded = await this._load(url);
+    if (!loaded.ok) return loaded;
+
+    try {
+      const r = await this._call(loaded.data, opts);
+      if (!r.ok) {
+        if (r.detail) this.log(`[vision] ${r.reason}: ${r.detail}`);
+        return { ok: false, reason: r.reason };
       }
-      // 单图 try/catch：fetch / AbortSignal.timeout 抛错不带走整批
-      try {
-        const loaded = await this._load(url);
-        if (!loaded.ok) {
-          failures.push(loaded.reason);
-          this.log(`[vision] image#${i} load failed reason=${loaded.reason} url=${url.slice(0, 60)}`);
-          continue;
-        }
-        const res = await this._call(loaded.data, opts);
-        if (res.ok) {
-          parts.push(res.text);
-        } else {
-          failures.push(`${res.reason} ${res.detail ? ` (${res.detail})` : ''}`);
-          this.log(`[vision] image#${i} call returned ${res.reason} ${res.detail ? ` (${res.detail})` : ''}`);
-        }
-      } catch (e) {
-        const aborted = e?.name === 'TimeoutError' || e?.name === 'AbortError';
-        const reason = aborted ? 'timeout' : 'empty';
-        failures.push(reason);
-        this.log(`[vision] image#${i} threw ${e.message} → ${reason}`);
-      }
+      const text = r.text;
+      if (!text) return { ok: false, reason: 'empty' };
+      return { ok: true, text };
+    } catch (e) {
+      const aborted = e?.name === 'TimeoutError' || e?.name === 'AbortError';
+      this.log(`[vision] call failed: ${e.message}`);
+      return { ok: false, reason: aborted ? 'timeout' : 'empty' };
     }
-
-    if (parts.length === 0) {
-      // 全失败：优先归并为非 too-large 的原因——纯 too-large 是用户图就那么大
-      //（调用方走 tooLargeReply 且不 note），混杂失败说明服务侧有问题（记 note）。
-      // failures 非空由「images 非空 + 无一部分成功」保证。
-      const reason = failures.find((r) => r !== 'too-large') ?? 'too-large';
-      this.log(`[vision] all ${failures.length} image(s) failed → ${reason}`);
-      return { ok: false, reason };
-    }
-
-    const failed = failures.length;
-    if (failed > 0) this.log(`[vision] partial: ${parts.length} ok, ${failed} failed`);
-    return { ok: true, text: parts.join('\n'), failed };
   }
 }

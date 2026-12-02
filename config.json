@@ -66,17 +66,15 @@
         "检索门控（§5.2 v2.6，阈值以实测为准，别再拿绝对分当唯一标准）：",
         "normal（中长输入/改写后的完整句）= 两阶段门控：top>=highThresh 直入选；整批 <lowThresh 不注入；灰带看 margin>=marginThresh；尾部按 max(low, top-tailDrop) 截断",
         "short（原始短输入）= 领先幅度判据：top>=shortFloor 且 margin>=shortMargin 且（池>=4）z>=zFloor，通过只注入 top1——短句上绝对分无判别力（实测噪音 0.541 > 真命中 0.459）",
-        "调阈值：node scripts/probe-retrieve.mjs <qq>（真实库 + 真实 bge-m3，打印 gated/reason/top/margin/z）",
-        "两段式预排序 preRank 已硬编码开启（hybrid=词面重叠0.5+近因0.2+强度x重要性0.3；候选池>30 时取前10个做向量点积，大池省算力，小池仍全量、z 不变），不可在 config 关闭；仅混合权重可由 preRankWeights 覆盖"
+        "调阈值：node scripts/probe-retrieve.mjs <qq>（真实库 + 真实 bge-m3，打印 gated/reason/top/margin/z）"
       ],
       "highThresh": 0.75,
       "lowThresh": 0.5,
-      "marginThresh": 0.1,
+      "marginThresh": 0.04,
       "tailDrop": 0.1,
       "shortFloor": 0.3,
       "shortMargin": 0.03,
-      "zFloor": 2.0,
-      "preRankWeights": { "lexical": 0.5, "recency": 0.2, "strength": 0.3 }
+      "zFloor": 2.0
     },
     "mentionSuppressMs": 86400000,
     "mentionSuppressTimelyMs": 21600000,
@@ -306,7 +304,6 @@
   "vision": {
     "_help": [
       "enabled=true 时带图消息走异步：先回 ackText，再调 qwen3-vl 描述，最后交给 headless",
-      "maxImages = 每轮最多看几张（合并窗口内所有消息 + 引用图合计后截断，不是每条消息），多余记进提示",
       "errorPolicy=reply 表示视觉失败直接回提示，不调 agent；degrade 则交给 agent 自己问"
     ],
     "enabled": true,
@@ -314,8 +311,9 @@
     "ackText": "我看看",
     "baseUrl": "http://127.0.0.1:11434/v1",
     "model": "qwen3-vl:8b",
-    "maxImages": 3,
+    "maxImages": 1,
     "maxBytes": 5242880,
+    "maxTotalBytes": 10485760,
     "timeoutMs": 30000,
     "prompt": "用一两句中文描述这张图片的内容。",
     "errorPolicy": "reply",

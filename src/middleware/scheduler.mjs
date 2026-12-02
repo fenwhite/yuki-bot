@@ -154,28 +154,6 @@ export class Scheduler {
     }));
   }
 
-  /**
-   * 立即执行一次已注册任务（测试 / 调试用，业务层请勿依赖）。
-   *
-   * 语义（与 FakeScheduler 拉齐，见 docs/scheduler-trigger-plan.md §2）：
-   *   - mode='once'      → 先停计时器并出表，再执行 fn（避免手动跑后到点再跑一次）
-   *   - mode='recurring' → 只执行一次 fn，**排期完全不动**（不续排、不顺延、不影响 anchor）
-   *
-   * @param {string} id 任务 id
-   * @returns {Promise<boolean>} true=已执行；false=无此任务（未注册或已出表），不抛错
-   * @throws fn 自身的异常**透传**给调用方（区别于 cron 路径的 catch+log）
-   */
-  async trigger(id) {
-    const entry = this.jobs.get(id);
-    if (!entry) return false; // ① 未注册 → false，不抛
-    if (entry.mode === 'once') {
-      entry.job?.stop(); // ② 先停计时器：防 fn 跑得久时到点自然触发造成二次执行
-      this.jobs.delete(id); // ③ 出表在前（与 Fake.runOnce 同为 delete-then-run）
-    }
-    await entry.fn(); // ④ 必须是原始 fn，绝不调 Cron 回调包装（陷阱 A：否则会续排双链）
-    return true;
-  }
-
   /** 抖动抽样：after = [0, amp)；symmetric = [-amp, +amp)。amp ≤ 0 恒为 0。 */
   _offset(amp, symmetric) {
     const j = Number.isFinite(amp) && amp > 0 ? amp : 0;

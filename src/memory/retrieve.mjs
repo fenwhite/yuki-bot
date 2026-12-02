@@ -24,95 +24,17 @@
 import { dot } from './vectors.mjs';
 import { ThoughtRepo, rowToObj } from './thought-repo.mjs';
 
-// ── 便宜预排序（两段式检索：先用「不解码向量」的键选出 top-k，再只给这 k 个做 dot）──
-// 仅当候选池 > poolThreshold 时生效；小池直接全量打分，保留全池 z（见 retrieveForContext）。
-// 各键都用 poolCandidatesRaw 行里现成字段，零 embedding 解码、零额外 DB。
-// 预排序参数已硬编码（不再由 config 控制）：key='hybrid'、top=10、poolThreshold=30；
-// 仅权重可由 config.memory.retrieve.preRankWeights 覆盖。
-const PRERANK_KEY = 'hybrid';
-const PRERANK_TOP = 10;
-const PRERANK_POOL_THRESHOLD = 30;
-const PRERANK_WEIGHTS_DEFAULT = { lexical: 0.5, recency: 0.2, strength: 0.3 };
-function charBigrams(s) {
-  const t = String(s ?? '').replace(/\s+/g, '');
-  const set = new Set();
-  if (t.length <= 1) { if (t) set.add(t); return set; }
-  for (let i = 0; i < t.length - 1; i++) set.add(t.slice(i, i + 2));
-  return set;
-}
-/** query 与 content 的字 bigram Jaccard 重叠（中文零成本分词，能抓「同义不同向量」候选）。 */
-function lexicalOverlap(a, b) {
-  const A = charBigrams(a), B = charBigrams(b);
-  if (A.size === 0 || B.size === 0) return 0;
-  let inter = 0;
-  for (const x of A) if (B.has(x)) inter++;
-  return inter / (A.size + B.size - inter);
-}
-/** 时间近因：last_accessed_at 优先、回退 created_at；1 周半衰期指数衰减 → [0,1]。时间列是 ms epoch 数字。 */
-function recencyScore(row, now) {
-  const ts = row.last_accessed_at ?? row.created_at;
-  if (ts == null) return 0;
-  const ageMs = now - Number(ts);
-  if (!isFinite(ageMs) || ageMs < 0) return 0;
-  const TAU = 7 * 24 * 3600e3;
-  return Math.exp(-ageMs / TAU);
-}
-/** 强度×重要性归一化到 [0,1]（复用 selectForProactive 的权重口径）。 */
-function strengthNorm(row) {
-  const s = Math.max(0, Math.min(2, Number(row.strength ?? 1)));
-  const imp = Math.max(0, Math.min(1, Number(row.importance ?? 0.5)));
-  return (s / 2) * imp;
-}
-/** 混合加权预排序分（hybrid = 三个键都算，其余键只算对应的一个）。 */
-function preRankScore(row, pr, now) {
-  const w = pr.weights || PRERANK_WEIGHTS_DEFAULT;
-  let s = 0;
-  if (pr.key === 'lexical' || pr.key === 'hybrid') s += (w.lexical ?? 0) * lexicalOverlap(pr.queryText, row.content);
-  if (pr.key === 'recency' || pr.key === 'hybrid') s += (w.recency ?? 0) * recencyScore(row, now);
-  if (pr.key === 'strength' || pr.key === 'hybrid') s += (w.strength ?? 0) * strengthNorm(row);
-  return s;
-}
-/**
- * 生成 searchSimilar 需要的 preRank 对象。
- * 两段式预排序已硬编码开启（key='hybrid' / top=10 / poolThreshold=30），不可由 config 关闭；
- * 仅权重可由 config.memory.retrieve.preRankWeights 覆盖。
- */
-export function resolvePreRank(retrieveCfg, queryText) {
-  return {
-    key: PRERANK_KEY,
-    top: PRERANK_TOP,
-    poolThreshold: PRERANK_POOL_THRESHOLD,
-    weights: retrieveCfg?.preRankWeights || RETRIEVE_DEFAULTS.preRankWeights,
-    queryText,
-  };
-}
-
 /**
  * 语义检索 top-k（§2.4）。statuses 按 IN 子句长度缓存由 repo 侧语句决定——
  * 这里直接复用 pool 语义：活跃池（active/consolidated）+ 未过期 + 有向量。
  * @returns {Array<{obj:object, score:number}>} score 降序
  */
-export function searchSimilar(repo, qq, vec, { excludeId = null, limit = 10, now = Date.now(), preRank = null } = {}) {
-  // 先收集候选行（便宜字段，暂不解码 embedding）
-  const rows = [];
+export function searchSimilar(repo, qq, vec, { excludeId = null, limit = 10, now = Date.now() } = {}) {
+  const scored = [];
+  // poolCandidatesRaw 已含 embedding 列（SELECT *）；按行解码、算完即弃，无持久索引
   for (const row of repo.poolCandidatesRaw(qq, now)) {
     if (excludeId && row.id === excludeId) continue;
     if (!row.embedding) continue;
-    rows.push(row);
-  }
-  // 两段式：大池才用便宜键预排序、只给 top-k 解码+dot（省算力）；
-  // 小池直接全量打分，保证 z 按全池算（v2.6 不变）。
-  let subset = rows;
-  if (preRank && preRank.key && preRank.key !== 'none' && rows.length > (preRank.poolThreshold ?? 30)) {
-    subset = rows
-      .map((row) => ({ row, pr: preRankScore(row, preRank, now) }))
-      .sort((a, b) => b.pr - a.pr)
-      .slice(0, preRank.top ?? 10)
-      .map((r) => r.row);
-  }
-  // 昂贵的向量解码 + 点积，只对 subset 做
-  const scored = [];
-  for (const row of subset) {
     const v = ThoughtRepo.blobToVec(row.embedding);
     scored.push({ obj: rowToObj(row), score: dot(vec, v) });
   }
@@ -132,9 +54,6 @@ export const RETRIEVE_DEFAULTS = {
   shortMargin: 0.03,
   zFloor: 2.0,
   limit: 6,
-  // 两段式预排序（候选池 > PRERANK_POOL_THRESHOLD 时省算力；小池仍全量，z 不变）。
-  // key/top/poolThreshold 已硬编码于文件顶部常量；权重可由 config.memory.retrieve.preRankWeights 覆盖。
-  preRankWeights: { lexical: 0.5, recency: 0.2, strength: 0.3 },
 };
 
 /**
@@ -174,7 +93,6 @@ export function retrieveForContext(repo, embedFn, qq, queryText, cfg = {}) {
   const high = cfg.highThresh ?? RETRIEVE_DEFAULTS.highThresh;
   const low = cfg.lowThresh ?? RETRIEVE_DEFAULTS.lowThresh;
   const limit = cfg.limit ?? RETRIEVE_DEFAULTS.limit;
-  const preRank = cfg.preRank || null;
   const gated = (reason, stat) => ({
     items: [],
     gated: true,
@@ -187,8 +105,8 @@ export function retrieveForContext(repo, embedFn, qq, queryText, cfg = {}) {
   });
   return embedFn(queryText).then((qvec) => {
     if (!qvec) return gated('no-vector');
-    // 取**全池**算 z（limit: Infinity = 不截断）；大池时 preRank 已把打分集截到 top-k
-    const hits = searchSimilar(repo, qq, qvec, { limit: Infinity, preRank });
+    // 取**全池**算 z（limit: Infinity = 不截断），入选再按 limit 切
+    const hits = searchSimilar(repo, qq, qvec, { limit: Infinity });
     if (hits.length === 0) return gated('no-hit');
     const scores = hits.map((h) => h.score);
     const top = scores[0];

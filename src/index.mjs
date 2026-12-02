@@ -239,8 +239,6 @@ log(`seen loaded: ${router.seen.length} id(s)`);
 const scheduler = new Scheduler({ log });
 proactive = new Proactive({
   scheduler,
-  // 记忆系统配置（embed/retrieve/maintenance/promote…）在顶层 config.memory，单独传入
-  memory: config.memory,
   // v2：targetGroupId 在接线层补齐兜底（proactive 内部只认这一个来源）
   config: {
     ...(config.proactive || {}),
